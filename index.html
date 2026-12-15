@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Generador de Presupuestos - Plomeria Alex</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: #f3f4f6; margin: 0; padding: 20px; color: #111; }
+  .card { background: #fff; max-width: 820px; margin: 0 auto 20px; padding: 20px; border-radius: 10px; box-shadow: 0 1px 4px rgba(0,0,0,.1); }
+  h1 { font-size: 22px; margin: 0 0 16px; }
+  h2 { font-size: 16px; margin: 0 0 12px; color: #374151; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .full { grid-column: 1 / -1; }
+  label { font-size: 13px; display: flex; flex-direction: column; gap: 4px; color: #374151; }
+  input, textarea { padding: 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 14px; font-family: inherit; }
+  textarea { resize: vertical; min-height: 60px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: 6px; text-align: left; border-bottom: 1px solid #e5e7eb; }
+  th { font-size: 13px; color: #374151; background: #f9fafb; }
+  td input { width: 100%; }
+  .col-monto { width: 170px; }
+  .col-accion { width: 60px; }
+  .monto { text-align: right; }
+  .total { text-align: right; font-size: 18px; font-weight: bold; margin-top: 14px; }
+  .acciones { display: flex; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+  button { padding: 9px 16px; border: 0; border-radius: 6px; background: #2563eb; color: #fff; cursor: pointer; font-size: 14px; }
+  button:hover { background: #1d4ed8; }
+  button.sec { background: #6b7280; }
+  button.sec:hover { background: #4b5563; }
+  button.del { background: #ef4444; padding: 6px 10px; }
+  button.del:hover { background: #dc2626; }
+  .nota { font-size: 12px; color: #6b7280; margin-top: 10px; }
+  @media (max-width: 600px) { .grid { grid-template-columns: 1fr; } .col-monto { width: 110px; } }
+</style>
+</head>
+<body>
+
+<div class="card">
+  <h1>Datos del presupuesto</h1>
+  <div class="grid">
+    <label>Cliente <input id="cliNombre" placeholder="Nombre del cliente"></label>
+    <label>Folio <input id="folio" value="PRE-0001"></label>
+    <label class="full">Dirección del cliente <input id="cliDireccion" placeholder="(Opcional)"></label>
+    <label>Fecha <input id="fecha" type="date"></label>
+    <label>Vigencia (días) <input id="vigencia" type="number" value="30" min="1"></label>
+    <label class="full">Notas o condiciones
+      <textarea id="notas" placeholder="Ej. 50% de anticipo, forma de pago, etc."></textarea>
+    </label>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Conceptos</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Concepto</th>
+        <th class="col-monto monto">Monto</th>
+        <th class="col-accion"></th>
+      </tr>
+    </thead>
+    <tbody id="filas"></tbody>
+  </table>
+  <div class="total">Total: <span id="total">$0.00</span></div>
+  <div class="acciones">
+    <button class="sec" onclick="agregarFila()">+ Agregar concepto</button>
+    <button onclick="generarPDF()">Generar PDF</button>
+  </div>
+  <p class="nota" id="estadoLogo"></p>
+</div>
+
+<script>
+const { jsPDF } = window.jspdf;
+
+// ===== DATOS FIJOS DE LA EMPRESA =====
+const EMPRESA = {
+  nombre: 'Plomeria Alex',
+  direccion: 'Av San Bernabé 353-Local B 10200 CDMX',
+  telefono: '5618606250',
+  rfc: 'GOHA901215',
+  email: '',
+  web: ''
+};
+// Ruta del logo, relativa a este archivo HTML (carpeta Img junto al archivo)
+const RUTA_LOGO = 'Img/logo.jpeg';
+
+const $ = id => document.getElementById(id);
+const val = id => $(id).value.trim();
+const fmt = n => new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(n);
+
+$('fecha').valueAsDate = new Date();
+
+// ===== CARGA DEL LOGO =====
+const logo = { img: null, data: null };
+const imgLogo = new Image();
+imgLogo.onload = () => {
+  logo.img = imgLogo;
+  try {
+    const c = document.createElement('canvas');
+    c.width = imgLogo.naturalWidth;
+    c.height = imgLogo.naturalHeight;
+    c.getContext('2d').drawImage(imgLogo, 0, 0);
+    logo.data = c.toDataURL('image/jpeg', 0.92);
+    $('estadoLogo').textContent = 'Logo cargado correctamente.';
+  } catch (e) {
+    // Ocurre al abrir el HTML con doble clic (file://) por restricciones del navegador
+    logo.data = null;
+    $('estadoLogo').textContent = 'El logo no se pudo cargar. Abre la página con un servidor local (ver instrucciones).';
+  }
+};
+imgLogo.onerror = () => {
+  $('estadoLogo').textContent = 'No se encontró el logo en la ruta: ' + RUTA_LOGO;
+};
+imgLogo.src = RUTA_LOGO;
+
+// ===== CONCEPTOS =====
+function agregarFila(concepto = '', monto = '') {
+  const tr = document.createElement('tr');
+  tr.className = 'fila';
+  tr.innerHTML = `
+    <td><input class="concepto" placeholder="Descripción del concepto" value="${concepto.replace(/"/g, '&quot;')}"></td>
+    <td><input class="monto monto-input" type="number" step="0.01" min="0" placeholder="0.00" value="${monto}"></td>
+    <td><button class="del" title="Eliminar">✕</button></td>`;
+  tr.querySelector('.del').onclick = () => { tr.remove(); calcularTotal(); };
+  tr.querySelector('.monto-input').oninput = calcularTotal;
+  $('filas').appendChild(tr);
+  calcularTotal();
+  tr.querySelector('.concepto').focus();
+}
+
+function obtenerConceptos() {
+  return [...document.querySelectorAll('.fila')].map(tr => ({
+    concepto: tr.querySelector('.concepto').value.trim(),
+    monto: parseFloat(tr.querySelector('.monto-input').value) || 0
+  })).filter(item => item.concepto || item.monto);
+}
+
+function calcularTotal() {
+  const total = obtenerConceptos().reduce((s, i) => s + i.monto, 0);
+  $('total').textContent = fmt(total);
+  return total;
+}
+
+// ===== GENERAR PDF =====
+function generarPDF() {
+  const conceptos = obtenerConceptos();
+  if (conceptos.length === 0) {
+    alert('Agrega al menos un concepto con su monto.');
+    return;
+  }
+
+  const doc = new jsPDF({ unit: 'pt', format: 'letter' }); // 612 x 792 pt
+  const W = doc.internal.pageSize.getWidth();
+  const H = doc.internal.pageSize.getHeight();
+  const M = 50;
+  let y = M;
+
+  const nuevaPaginaSi = (alto) => {
+    if (y + alto > H - M) { doc.addPage(); y = M; }
+  };
+
+  // ---------- ENCABEZADO ----------
+  doc.setFillColor(37, 99, 235);
+  doc.rect(0, 0, W, 8, 'F');
+
+  // Logo a la izquierda, sin distorsionar proporciones
+  const TAM_LOGO = 60;
+  let altoLogo = 0;
+  let xTexto = M;
+  if (logo.data && logo.img) {
+    const anchoOrig = logo.img.naturalWidth;
+    const altoOrig = logo.img.naturalHeight;
+    const escala = Math.min(TAM_LOGO / anchoOrig, TAM_LOGO / altoOrig);
+    const ancho = anchoOrig * escala;
+    altoLogo = altoOrig * escala;
+    doc.addImage(logo.data, 'JPEG', M, y, ancho, altoLogo);
+    xTexto = M + TAM_LOGO + 15;
+  }
+
+  doc.setTextColor(17, 24, 39);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(18);
+  doc.text(EMPRESA.nombre, xTexto, y + 14);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(75, 85, 99);
+  const datosEmpresa = [
+    EMPRESA.direccion,
+    [EMPRESA.telefono && `Tel: ${EMPRESA.telefono}`, EMPRESA.email, EMPRESA.web].filter(Boolean).join('   |   '),
+    EMPRESA.rfc && `RFC: ${EMPRESA.rfc}`
+  ].filter(Boolean);
+  let yEmp = y + 30;
+  datosEmpresa.forEach(linea => { doc.text(linea, xTexto, yEmp); yEmp += 12; });
+
+  // Título a la derecha
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(20);
+  doc.setTextColor(37, 99, 235);
+  doc.text('PRESUPUESTO', W - M, y + 14, { align: 'right' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(75, 85, 99);
+  const fechaTxt = $('fecha').value
+    ? new Date($('fecha').value + 'T00:00:00').toLocaleDateString('es-MX', { day: '2-digit', month: 'long', year: 'numeric' })
+    : '';
+  doc.text(`Folio: ${val('folio') || '—'}`, W - M, y + 32, { align: 'right' });
+  doc.text(`Fecha: ${fechaTxt || '—'}`, W - M, y + 44, { align: 'right' });
+  if (val('vigencia')) doc.text(`Vigencia: ${val('vigencia')} días`, W - M, y + 56, { align: 'right' });
+
+  y = Math.max(yEmp, y + altoLogo) + 10;
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.8);
+  doc.line(M, y, W - M, y);
+  y += 24;
+
+  // ---------- DATOS DEL CLIENTE ----------
+  doc.setTextColor(17, 24, 39);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.text('Cliente:', M, y);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10);
+  const datosCliente = [val('cliNombre') || '—', val('cliDireccion')].filter(Boolean);
+  let yCli = y;
+  datosCliente.forEach(linea => {
+    doc.text(linea, M + 55, yCli);
+    yCli += 14;
+  });
+  y = yCli + 12;
+
+  // ---------- TABLA DE CONCEPTOS ----------
+  const colMontoX = W - M;
+  const anchoConcepto = W - M * 2 - 130;
+  const ALTO_ENCABEZADO = 22;
+
+  const dibujarEncabezadoTabla = () => {
+    doc.setFillColor(243, 244, 246);
+    doc.rect(M, y, W - M * 2, ALTO_ENCABEZADO, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(55, 65, 81);
+    doc.text('Concepto', M + 8, y + 14);
+    doc.text('Monto', colMontoX - 8, y + 14, { align: 'right' });
+    y += ALTO_ENCABEZADO;
+  };
+
+  nuevaPaginaSi(ALTO_ENCABEZADO + 40);
+  dibujarEncabezadoTabla();
+
+  let subtotal = 0;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10);
+  doc.setTextColor(17, 24, 39);
+
+  conceptos.forEach(({ concepto, monto }) => {
+    const lineas = doc.splitTextToSize(concepto || '—', anchoConcepto);
+    const altoFila = lineas.length * 13 + 10;
+
+    if (y + altoFila > H - M - 120) {
+      doc.addPage();
+      y = M;
+      dibujarEncabezadoTabla();
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(10);
+      doc.setTextColor(17, 24, 39);
+    }
+
+    doc.text(lineas, M + 8, y + 14);
+    doc.text(fmt(monto), colMontoX - 8, y + 14, { align: 'right' });
+    doc.setDrawColor(229, 231, 235);
+    doc.setLineWidth(0.5);
+    doc.line(M, y + altoFila, W - M, y + altoFila);
+    y += altoFila;
+    subtotal += monto;
+  });
+
+  // ---------- TOTAL ----------
+  y += 10;
+  nuevaPaginaSi(60);
+  doc.setFillColor(37, 99, 235);
+  doc.rect(W - M - 230, y, 230, 30, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(12);
+  doc.text('TOTAL', W - M - 220, y + 19);
+  doc.text(fmt(subtotal), W - M - 8, y + 19, { align: 'right' });
+  y += 50;
+
+  // ---------- NOTAS ----------
+  const notas = val('notas');
+  if (notas) {
+    nuevaPaginaSi(60);
+    doc.setTextColor(17, 24, 39);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.text('Notas y condiciones:', M, y);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(75, 85, 99);
+    doc.text(doc.splitTextToSize(notas, W - M * 2), M, y + 14);
+  }
+
+  // ---------- PIE DE PÁGINA ----------
+  const paginas = doc.internal.getNumberOfPages();
+  for (let p = 1; p <= paginas; p++) {
+    doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(156, 163, 175);
+    doc.text(`${EMPRESA.nombre}  •  Página ${p} de ${paginas}`, W / 2, H - 25, { align: 'center' });
+  }
+
+  doc.save(`Presupuesto_${val('folio') || 'sin-folio'}.pdf`);
+}
+
+// Filas de ejemplo
+agregarFila('Diseño de página web', 15000);
+agregarFila('Hosting anual', 2500);
+</script>
+</body>
+</html>
